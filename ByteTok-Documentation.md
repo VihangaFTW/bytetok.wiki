@@ -54,8 +54,7 @@ Return the names of all available built-in regex patterns.
 
 ```python
 bytetok.list_patterns()
-# ['GPT2', 'GPT4', 'GPT4O', 'LLAMA3', 'QWEN2', 'DEEPSEEK_CODER', 'DEEPSEEK_LLM',
-#  'STARCODER', 'FALCON', 'BLOOM']
+# ['GPT2', 'GPT4', 'GPT4O', 'LLAMA3', 'QWEN2', 'DEEPSEEK_CODER', 'DEEPSEEK_LLM']
 ```
 
 #### `bytetok.get_pattern(name)`
@@ -108,13 +107,14 @@ Manages vocabulary, byte pair merges, and serialization. You **do not** instanti
 | `pat`          | `str`                       | Regex pattern used for text splitting (if any). |
 | `special_toks` | `dict[str, int]`            | Special token string -> token ID mapping.       |
 
-##### `train(text, vocab_size, verbose=False)`
+##### `train(text, vocab_size, verbose=False, show_progress=True)`
 
 Train the tokenizer by learning byte pair merges from the input.
 
 - **text** (`str | list[str]`) -- Training corpus. Lists are concatenated.
 - **vocab_size** (`int`) -- Target vocabulary size. Must be > 256.
 - **verbose** (`bool`) -- Log each merge operation. Default: `False`.
+- **show_progress** (`bool`) -- Display a progress bar during training. Default: `True`.
 - **Raises:** `VocabularyError` if `vocab_size <= 256`. `TrainingError` if the input is empty.
 
 ##### `encode(text, strategy=None)`
@@ -125,13 +125,44 @@ Encode text into a list of integer token IDs.
 - **strategy** (`SpecialTokenStrategy | None`) -- How to handle special tokens. `None` means no special token handling.
 - **Returns:** `list[int]`
 
-##### `decode(tokens)`
+##### `encode_batch(texts, strategy=None, show_progress=True)`
+
+Encode multiple texts in parallel via Rust/Rayon and return a list of token ID lists.
+
+- **texts** (`list[str]`) -- Texts to encode.
+- **strategy** (`SpecialTokenStrategy | None`) -- How to handle special tokens. `None` means no special token handling.
+- **show_progress** (`bool`) -- Display a progress bar. Default: `True`.
+- **Returns:** `list[list[int]]`
+- **Raises:** `TrainingError` if the tokenizer has not been trained yet. `TokenizationError` if encoding fails.
+
+```python
+results = tokenizer.encode_batch(["Hello world", "foo bar"])
+# [[...], [...]]
+```
+
+##### `decode(tokens, errors=None)`
 
 Decode a list of token IDs back into text.
 
 - **tokens** (`list[int]`) -- Token IDs to decode.
+- **errors** (`str | None`) -- How to handle invalid UTF-8 — `"strict"` or `"replace"`. Default: `"replace"`.
 - **Returns:** `str`
 - **Raises:** `VocabularyError` if a token ID is not in the vocabulary (RegexTokenizer).
+
+##### `decode_batch(token_batch, errors=None, show_progress=True)`
+
+Decode multiple token sequences in parallel via Rust/Rayon.
+
+- **token_batch** (`list[list[int]]`) -- List of token ID sequences to decode.
+- **errors** (`str | None`) -- How to handle invalid UTF-8 — `"strict"` or `"replace"`. Default: `"replace"`.
+- **show_progress** (`bool`) -- Display a progress bar. Default: `True`.
+- **Returns:** `list[str]`
+- **Raises:** `TrainingError` if the tokenizer has not been trained yet. `VocabularyError` if any token ID is not in the vocabulary.
+
+```python
+texts = tokenizer.decode_batch([[464, 995], [8479]])
+# ["Hello", "world"]
+```
 
 ##### `save(file_prefix)`
 
@@ -143,6 +174,7 @@ Save the trained tokenizer to disk. Creates two files:
 Parameters:
 
 - **file_prefix** (`str`) -- Path prefix for the output files.
+- **Raises:** `TrainingError` if the tokenizer has not been trained yet.
 
 ```python
 tokenizer.save("models/my_tok")
@@ -159,6 +191,28 @@ Load tokenizer state from a `.model` file. Restores merges, special tokens, and 
 ```python
 tokenizer = bytetok.RegexTokenizer()
 tokenizer.load("models/my_tok.model")
+```
+
+##### `set_special_tokens(special_toks)`
+
+Replace the full set of special tokens with user-assigned IDs. Must be called **after** training. To extend existing tokens, pass the merged dict.
+
+- **special_toks** (`dict[str, int]`) -- Dictionary mapping token strings to integer IDs.
+- **Raises:** `TrainingError` if called before training. `SpecialTokenError` if any two entries share the same ID. `VocabularyError` if any ID collides with the BPE vocabulary (IDs must be ≥ `256 + len(merges)`).
+
+```python
+tok.train(text, vocab_size=1000)
+
+# assign custom IDs to special tokens
+tok.set_special_tokens({"<|endoftext|>": 15005, "<|pad|>": 13005})
+
+# extend with additional special tokens
+tok.set_special_tokens({**tok.special_toks, "<|start|>": 20000})
+
+# encode with special token awareness
+strategy = bytetok.get_strategy("all")
+tokens = tok.encode("Hello<|endoftext|>", strategy=strategy)
+text = tok.decode(tokens)
 ```
 
 ---
@@ -191,24 +245,7 @@ tok = bytetok.RegexTokenizer()                     # default gpt4o pattern
 tok = bytetok.RegexTokenizer(pattern=r"\w+|\S")    # custom pattern
 ```
 
-In addition to the methods inherited from `Tokenizer`, `RegexTokenizer` provides:
-
-##### `register_special_tokens(special_toks)`
-
-Register special tokens with auto-assigned IDs. Must be called **after** training. Token IDs are assigned sequentially starting from the current vocabulary size.
-
-- **special_toks** (`list[str]`) -- Special token strings to register.
-- **Raises:** `SpecialTokenError` if the tokenizer has not been trained yet.
-
-```python
-tok.train(text, vocab_size=1000)
-tok.register_special_tokens(["<|endoftext|>", "<|pad|>", "<|start|>"])
-
-# encode with special token awareness
-strategy = bytetok.get_strategy("all")
-tokens = tok.encode("Hello<|endoftext|>", strategy=strategy)
-text = tok.decode(tokens)
-```
+All methods are inherited from `Tokenizer`, including `set_special_tokens()`, `encode_batch()`, and `decode_batch()`.
 
 ---
 
@@ -237,15 +274,12 @@ pattern = bytetok.TokenPattern.get("gpt4o")
 - `qwen2`
 - `deepseek-coder`
 - `deepseek-llm`
-- `starcoder`
-- `falcon`
-- `bloom`
 
 ---
 
 ### Special Token Strategies
 
-Strategies control how special tokens are recognised during `encode()`. Pass a strategy instance as the `strategy` parameter.
+Strategies control how special tokens are recognised during `encode()` and `encode_batch()`. Pass a strategy instance as the `strategy` parameter.
 
 #### `SpecialTokenStrategy` (abstract base class)
 
@@ -285,6 +319,30 @@ strategy = bytetok.AllowCustomStrategy({"<|endoftext|>"})
 
 ---
 
+### Progress Indicators
+
+Training, batch encoding, and batch decoding operations display a terminal progress bar by default to provide real-time visibility into long-running operations. The progress bar is rendered on the Rust side via `indicatif`.
+
+All methods that accept a `show_progress` parameter:
+
+| Method          | Default |
+| --------------- | ------- |
+| `train()`       | `True`  |
+| `encode_batch()`| `True`  |
+| `decode_batch()` | `True`  |
+
+Set `show_progress=False` to suppress the progress bar in CI pipelines or when logging to a file.
+
+```python
+# silent training
+tok.train(text, vocab_size=5000, show_progress=False)
+
+# silent batch encode
+tokens = tok.encode_batch(texts, show_progress=False)
+```
+
+---
+
 ### Exceptions
 
 All exceptions inherit from `ByteTokError` (importable from `bytetok.errors`).
@@ -318,7 +376,7 @@ except ModelLoadError as e:
 **`.model`** -- Machine-readable format used by `load()` and `from_pretrained()`:
 
 ```text
-ByteTok 0.1.0
+ByteTok <version>
 type regex
 re <pattern>
 ---
