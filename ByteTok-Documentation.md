@@ -272,6 +272,9 @@ pattern = bytetok.TokenPattern.get("gpt4o")
 - `gpt4o`
 - `llama3`
 - `qwen2`
+- `qwen35`
+- `glm4`
+- `kimi-k2`
 - `deepseek-coder`
 - `deepseek-llm`
 
